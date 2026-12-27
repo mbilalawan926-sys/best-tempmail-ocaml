@@ -1,0 +1,3 @@
+(executable
+ (name live_check)
+ (libraries best-tempmail unix str))

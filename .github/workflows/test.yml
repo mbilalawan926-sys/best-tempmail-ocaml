@@ -1,0 +1,54 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  mocked:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, ocaml: "4.14" }
+          - { os: ubuntu-latest, ocaml: "5" }
+          - { os: macos-latest, ocaml: "5" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ matrix.ocaml }}
+      - run: opam install . --deps-only --with-test --yes
+      - run: opam exec -- dune build
+      - name: tests against the mock API
+        env:
+          BTM_REQUIRE_MOCK: "1"
+        run: |
+          python3 tests/mock_server.py 8765 &
+          sleep 1
+          opam exec -- dune test --force
+      - name: the generated opam file is up to date
+        run: git diff --exit-code best-tempmail.opam
+
+  live:
+    name: live API
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5"
+      - name: the secret must be present
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: |
+          if [ -z "$BTM_API_KEY" ]; then echo "::error::BEST_TEMPMAIL_KEY is not set on this repository."; exit 1; fi
+      - run: opam install . --deps-only --yes && opam exec -- dune build
+      - name: live check
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: opam exec -- dune exec examples/live_check.exe

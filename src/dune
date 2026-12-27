@@ -1,0 +1,4 @@
+(library
+ (name best_tempmail)
+ (public_name best-tempmail)
+ (libraries curl yojson unix))
