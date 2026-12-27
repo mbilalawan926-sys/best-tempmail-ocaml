@@ -4,6 +4,8 @@ let version = "1.0.0"
 let default_base_url = "https://api.best-tempmail.com/v1"
 let max_server_wait = 50
 let poll_interval = 2.0
+let default_backoff = 5 (* seconds, when a 429 inside a wait gives no Retry-After *)
+let max_backoff = 30 (* a longer Retry-After is a real limit: raise it *)
 
 (* ------------------------------------------------------------------ errors *)
 
@@ -281,7 +283,20 @@ let wait_for_message ?(timeout = 60.0) ?(filters : filter list = []) c address =
   let path = "/inboxes/" ^ escape address in
   let start = Unix.gettimeofday () in
   let deadline = start +. timeout in
-  match first_message (call c "GET" (path ^ "/messages") ~query:q ()) with
+  (* A short 429 inside a wait (for example too many waits open on one key)
+     means "try again in a moment", not "give up". Longer limits still raise.
+     None comes back after pausing when the server said it is busy. *)
+  let attempt p query =
+    match call c "GET" p ~query () with
+    | j -> Some j
+    | exception (Api_error { status = 429; retry_after; _ } as e) ->
+        let pause = Option.value ~default:default_backoff retry_after in
+        if pause > max_backoff then raise e;
+        let left = deadline -. Unix.gettimeofday () in
+        if left > 0. then Unix.sleepf (Float.min left (float_of_int pause));
+        None
+  in
+  match Option.bind (attempt (path ^ "/messages") q) first_message with
   | Some m -> to_summary m
   | None ->
       let rec loop () =
@@ -292,16 +307,18 @@ let wait_for_message ?(timeout = 60.0) ?(filters : filter list = []) c address =
           let left = deadline -. now in
           if filtered then (
             Unix.sleepf (Float.min left poll_interval);
-            match first_message (call c "GET" (path ^ "/messages") ~query:q ()) with
+            match Option.bind (attempt (path ^ "/messages") q) first_message with
             | Some m -> to_summary m
             | None -> loop ())
           else
             let secs = max 1 (min max_server_wait (int_of_float (Float.ceil left))) in
-            let w = call c "GET" (path ^ "/wait") ~query:[ ("timeout", string_of_int secs) ] () in
-            match (field "timed_out" w, field "message" w) with
-            | `Bool true, _ -> loop ()
-            | _, (`Assoc _ as m) -> to_summary m
-            | _ -> loop ()
+            match attempt (path ^ "/wait") [ ("timeout", string_of_int secs) ] with
+            | None -> loop ()
+            | Some w -> (
+                match (field "timed_out" w, field "message" w) with
+                | `Bool true, _ -> loop ()
+                | _, (`Assoc _ as m) -> to_summary m
+                | _ -> loop ())
       in
       loop ()
 

@@ -185,6 +185,25 @@ let () =
       check (Unix.gettimeofday () -. t >= 2.4) "gave up early";
       check (waited () > 1) "expected more than one long poll");
 
+  test "a short 429 during a wait pauses and keeps waiting; a long one raises" (fun () ->
+      reset
+        [ route "GET" "/wait"
+            [ js ~h:[ ("Retry-After", "1") ] 429 (`Assoc [ ("error", `String "Too many concurrent wait requests.") ]);
+              js 200 (`Assoc [ ("message", summary) ]) ];
+          route "GET" "/messages" [ listing [] ] ];
+      let t = Unix.gettimeofday () in
+      eq (B.wait_for_message ~timeout:10. c addr).id "m1";
+      check (Unix.gettimeofday () -. t >= 0.9) "did not pause";
+      check (waited () = 2) "expected two /wait calls";
+      reset
+        [ route "GET" "/wait" [ js ~h:[ ("Retry-After", "3600") ] 429 (`Assoc [ ("error", `String "Daily limit reached.") ]) ];
+          route "GET" "/messages" [ listing [] ] ];
+      let t = Unix.gettimeofday () in
+      (match raises "Api_error" is_api (fun () -> B.wait_for_message ~timeout:10. c addr) with
+       | B.Api_error e -> check (e.status = 429) "status"
+       | _ -> ());
+      check (Unix.gettimeofday () -. t < 2.) "should not have waited");
+
   test "wait_for_code raises when no code could be extracted" (fun () ->
       reset
         [ route "GET" "/otp" [ js 200 (`Assoc [ ("message_id", `String "m1"); ("code", `Null); ("confidence", `String "none") ]) ];
