@@ -28,7 +28,7 @@ jobs:
           BTM_REQUIRE_MOCK: "1"
         run: |
           python3 tests/mock_server.py 8765 &
-          sleep 1
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:8765/__mock/requests && break; sleep 1; done  # wait until the mock answers
           opam exec -- dune test --force
       - name: the generated opam file is up to date
         run: git diff --exit-code best-tempmail.opam
